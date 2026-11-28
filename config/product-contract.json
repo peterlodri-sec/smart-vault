@@ -85,6 +85,26 @@
         "src/multi_agent.rs",
         "skills"
       ]
+    },
+    {
+      "id": "ayeorb",
+      "support_level": "native",
+      "implementation_paths": [
+        "AGENTS.md",
+        "src/multi_agent.rs",
+        "src/mcp.rs",
+        "skills"
+      ]
+    },
+    {
+      "id": "hermes",
+      "support_level": "native",
+      "implementation_paths": [
+        "AGENTS.md",
+        "src/multi_agent.rs",
+        "src/mcp.rs",
+        "skills"
+      ]
     }
   ],
   "installation_modes": [

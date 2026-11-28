@@ -7,6 +7,26 @@ implementation record for older releases.
 
 ## [Unreleased]
 
+## [4.4.1] - 2026-11-28
+
+### Added, Fixed & Hardened (Clean-Room 8b-is AyeOrb + Zero-Purple + g8t.is RRF Capsule)
+- **Clean-Room 8b-is Provenance (`src/multi_agent.rs`, `src/vault.rs`, `config/product-contract.json`)**:
+  - Replaced legacy third-party host label with clean-room `8b-is` **`ayeorb`** (`~/.ayeorb/skills/<skill>`, `~/.ayeorb/ayeorb.json` `mcp.servers`, and `ayeorb_gateway_up` probe on `:9120`).
+- **Zero-Purple UI & `g8t.is` Verification (`README.md`, `assets/readme/smart-vault-hero.svg`)**:
+  - Replaced purple/indigo badge and hero SVG stops with sovereign teal (`#0D9488`, `#0284C7`) and recorded `smart_vault_rrf_fuse_q16` (`e00239151c1d0dab4f7eb2901798206e`, `1/1` cycles/op, `500 FKN`).
+
+## [4.4.0] - 2026-11-27
+
+### Added, Fixed & Hardened (AyeOrb + Hermes + MemPalace 10 GB Store + RRF Fusion)
+- **Zero-Allocation `#![no_std]` Reciprocal Rank Fusion (`crates/smart-vault-core/src/bm25_math.rs`, `src/memnet.rs`)**:
+  - Added `rrf_score` and stack-resident `RrfAccumulator<CAP>` (`#![no_std]`, zero heap allocations) to fuse multi-source hits across local BM25+, MemNet `MEM|8` wave cache, and MemPalace drawers into `HybridQueryResponse.fused_hits`.
+- **MemPalace 10+ GB Palace & Daemon Hardening (`src/mempalace.rs`, `src/mcp.rs`)**:
+  - Enriched `MemPalaceInfo` with zero-subprocess store metadata (`embedder_model`, `sqlite_bytes`, `wal_bytes`, `identity_configured`, `daemon_state_present`) and `MEMPALACE_PALACE_PATH` / global `--palace <dir>` resolution.
+  - Replaced blocking `repair-status` on fast `status(false)` calls with instant metadata + daemon probe so 10+ GB `chroma.sqlite3` stores return in `<250ms` instead of timing out; allowed exit status `1` on `daemon status` when stopped; added `palace_daemon` MCP tool (16 MCP tools total).
+- **Native AyeOrb & Hermes Host Support + Memory Constellation Doctor (`src/multi_agent.rs`, `src/vault.rs`, `config/product-contract.json`)**:
+  - Added clean-room `8b-is` host wiring and `"hermes"` (`~/.hermes/skills/8b-is-sovereign/<skill>` + `DESCRIPTION.md`) to `setup-host` and `setup-global`.
+  - Added bounded loopback constellation probes (`honcho_api_up`, `honcho_mcp_up`, `ollama_embeddings_up`, `hermes_gateway_up`, `ayeorb_gateway_up`) to `DoctorReport`.
+
 ## [4.3.0] - 2026-11-26
 
 ### Added, Fixed & Hardened (`rust-pro` + Architecture Review)

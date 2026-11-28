@@ -366,13 +366,14 @@ fn test_mcp_stdio_roundtrip() {
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "smart-vault");
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 16);
     assert!(tools.iter().any(|t| t["name"] == "vault_query"));
     assert!(tools.iter().any(|t| t["name"] == "mesh_ask"));
     assert!(tools.iter().any(|t| t["name"] == "palace_status"));
     assert!(tools.iter().any(|t| t["name"] == "palace_wake_up"));
     assert!(tools.iter().any(|t| t["name"] == "palace_search"));
     assert!(tools.iter().any(|t| t["name"] == "palace_mine"));
+    assert!(tools.iter().any(|t| t["name"] == "palace_daemon"));
     assert_eq!(lines[2]["result"]["isError"], false);
     assert_eq!(lines[3]["result"]["isError"], false);
 }
@@ -660,4 +661,66 @@ fn test_csr_graph_metrics_and_binary_signing() {
 
     let bad_verify = verify_binary(&copy_bin, Some(&"0".repeat(64)));
     assert!(bad_verify.is_err());
+}
+
+#[test]
+fn test_ayeorb_hermes_setup_and_rrf_fusion() {
+    let fake_home = TempDir::new().expect("temp home");
+    fs::create_dir_all(fake_home.path().join(".gemini/config")).unwrap();
+    fs::create_dir_all(fake_home.path().join(".ayeorb")).unwrap();
+    fs::create_dir_all(fake_home.path().join(".hermes")).unwrap();
+
+    let ao_cfg = fake_home.path().join(".ayeorb/ayeorb.json");
+    fs::write(
+        &ao_cfg,
+        r#"{"gateway":{"port":9120},"mcp":{"servers":{"existing":{"command":"echo","args":[]}}}}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&ao_cfg, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let real_bin = Path::new(env!("CARGO_BIN_EXE_smart-vault"));
+    let rep = setup_global_m1(&repo_root(), Some(real_bin), Some(fake_home.path()), false, true)
+        .expect("setup_global_m1 with ayeorb+hermes");
+    assert!(!rep.dry_run);
+
+    let ao_json: Value = serde_json::from_str(&fs::read_to_string(&ao_cfg).unwrap()).unwrap();
+    assert_eq!(ao_json["gateway"]["port"], 9120);
+    assert!(ao_json["mcp"]["servers"]["existing"].is_object());
+    assert!(ao_json["mcp"]["servers"]["smart-vault"].is_object());
+    assert!(ao_cfg.with_extension("json.bak").is_file());
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(&ao_cfg).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    assert!(fake_home.path().join(".ayeorb/skills/wiki/SKILL.md").is_file());
+    assert!(fake_home.path().join(".ayeorb/skills/wiki-query/SKILL.md").is_file());
+    assert!(fake_home.path().join(".hermes/skills/8b-is-sovereign/DESCRIPTION.md").is_file());
+    assert!(fake_home.path().join(".hermes/skills/8b-is-sovereign/wiki/SKILL.md").is_file());
+
+    // Verify RRF hybrid fusion across BM25 + MemNet + MemPalace
+    let vault_resp = smart_vault::bm25::SearchResponse {
+        query: "nvidia nim".to_string(),
+        top_k: 5,
+        stale_skipped: 0,
+        elapsed_us: 10,
+        hits: vec![smart_vault::bm25::SearchHit {
+            rank: 1,
+            path: "wiki/concepts/NVIDIA NIM.md".to_string(),
+            title: "NVIDIA NIM".to_string(),
+            address: Some("c-000001".to_string()),
+            score: 4.2,
+            stale: false,
+            snippet: "Kimi K3.1 Pro on NVIDIA NIM".to_string(),
+        }],
+    };
+    let mesh = serde_json::json!({ "packet": { "answer": "Cached wave answer" } });
+    let palace = "Drawer 1: Sovereign memory architecture\n---\nDrawer 2: Honcho peer context";
+    let fused = smart_vault::memnet::fuse_hybrid_hits(&vault_resp, Some(&mesh), Some(palace), 5);
+    assert_eq!(fused.len(), 4);
+    assert!(fused.iter().any(|h| h.sources.contains(&"bm25")));
+    assert!(fused.iter().any(|h| h.sources.contains(&"memnet")));
+    assert!(fused.iter().any(|h| h.sources.contains(&"mempalace")));
 }

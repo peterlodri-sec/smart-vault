@@ -5,8 +5,11 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use smart_vault_core::asm::fnv1a_64;
+use smart_vault_core::bm25_math::RrfAccumulator;
 
 use crate::bm25::{query_index, SearchResponse};
 use crate::error::{MemVaultError, Result};
@@ -16,6 +19,17 @@ use crate::smart_tree::find_st_binary;
 
 const DEFAULT_MEMNET_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SUBPROCESS_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const RRF_K: f64 = 60.0;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FusedHit {
+    pub rank: usize,
+    pub id: String,
+    pub title: String,
+    pub rrf_score: f64,
+    pub sources: Vec<&'static str>,
+    pub snippet: String,
+}
 
 /// Result of querying the MemNet wave cache, local Rust BM25+ vault index, and optional MemPalace.
 #[derive(Debug, Clone, Serialize)]
@@ -28,6 +42,7 @@ pub struct HybridQueryResponse {
     pub palace_output: Option<String>,
     pub palace_error: Option<String>,
     pub vault: SearchResponse,
+    pub fused_hits: Vec<FusedHit>,
     pub total_elapsed_us: u128,
 }
 
@@ -259,6 +274,7 @@ pub fn hybrid_query(
     };
 
     let vault = query_index(vault_root, query, top_k, auto_build)?;
+    let fused_hits = fuse_hybrid_hits(&vault, mesh_hit.as_ref(), palace_output.as_deref(), top_k);
 
     Ok(HybridQueryResponse {
         query: query.to_string(),
@@ -269,8 +285,77 @@ pub fn hybrid_query(
         palace_output,
         palace_error,
         vault,
+        fused_hits,
         total_elapsed_us: start.elapsed().as_micros(),
     })
+}
+
+/// Fuses ranked hits across local BM25+ (`source_bit = 0`), MemNet wave cache (`source_bit = 1`),
+/// and MemPalace drawer blocks (`source_bit = 2`) using `#![no_std]` [`RrfAccumulator`].
+#[must_use]
+pub fn fuse_hybrid_hits(
+    vault: &SearchResponse,
+    mesh_hit: Option<&Value>,
+    palace_output: Option<&str>,
+    top_k: usize,
+) -> Vec<FusedHit> {
+    let mut rrf = RrfAccumulator::<64>::new();
+    let mut meta: FxHashMap<u64, (String, String, String)> = FxHashMap::default();
+
+    for hit in &vault.hits {
+        let key = fnv1a_64(hit.path.as_bytes());
+        meta.entry(key)
+            .or_insert_with(|| (hit.path.clone(), hit.title.clone(), hit.snippet.clone()));
+        rrf.observe(key, hit.rank, RRF_K, 1.0, 0);
+    }
+
+    if let Some(m) = mesh_hit {
+        if let Some(ans) = m.get("packet").and_then(|p| p.get("answer")).and_then(Value::as_str) {
+            let id = "memnet:wave-cache".to_string();
+            let key = fnv1a_64(id.as_bytes());
+            let snippet: String = ans.chars().take(240).collect();
+            meta.entry(key).or_insert_with(|| (id, "MemNet MEM|8 Wave Hit".to_string(), snippet));
+            rrf.observe(key, 1, RRF_K, 1.0, 1);
+        }
+    }
+
+    if let Some(raw_palace) = palace_output {
+        let mut rank = 0usize;
+        for chunk in raw_palace.split("\n---").map(str::trim).filter(|c| !c.is_empty()) {
+            rank += 1;
+            let first_line = chunk.lines().next().unwrap_or("mempalace-drawer").trim();
+            let id = format!("mempalace:{rank}:{first_line}");
+            let key = fnv1a_64(id.as_bytes());
+            let snippet: String = chunk.chars().take(240).collect();
+            meta.entry(key).or_insert_with(|| (id, first_line.to_string(), snippet));
+            rrf.observe(key, rank, RRF_K, 1.0, 2);
+            if rank >= 16 {
+                break;
+            }
+        }
+    }
+
+    rrf.sort_descending();
+    let limit = top_k.max(1).min(rrf.len());
+    let mut out = Vec::with_capacity(limit);
+    for i in 0..limit {
+        if let Some((key, score, mask)) = rrf.entry(i) {
+            if let Some((id, title, snippet)) = meta.remove(&key) {
+                let mut sources = Vec::with_capacity(3);
+                if (mask & 0b001) != 0 {
+                    sources.push("bm25");
+                }
+                if (mask & 0b010) != 0 {
+                    sources.push("memnet");
+                }
+                if (mask & 0b100) != 0 {
+                    sources.push("mempalace");
+                }
+                out.push(FusedHit { rank: i + 1, id, title, rrf_score: score, sources, snippet });
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

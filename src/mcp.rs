@@ -10,8 +10,8 @@ use crate::memnet::{
     ask as memnet_ask, hybrid_query, share_vault, status as memnet_status, teach as memnet_teach,
 };
 use crate::mempalace::{
-    mine_vault as palace_mine, probe_mempalace, search as palace_search, status as palace_status,
-    wake_up as palace_wake_up,
+    daemon as palace_daemon, mine_vault as palace_mine, probe_mempalace, search as palace_search,
+    status as palace_status, wake_up as palace_wake_up,
 };
 use crate::paths::resolve_vault_root;
 use crate::smart_tree::{run_remember, run_tree};
@@ -347,6 +347,12 @@ fn handle_tool_call(
                 .map(|out| serde_json::to_value(out).unwrap_or(Value::Null))
                 .map_err(|e| format!("{}: {e}", e.code()))
         }
+        "palace_daemon" => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("status");
+            palace_daemon(action)
+                .map(|out| serde_json::to_value(out).unwrap_or(Value::Null))
+                .map_err(|e| format!("{}: {e}", e.code()))
+        }
         other => Err(format!("unknown tool: {other}")),
     };
 
@@ -527,6 +533,20 @@ fn tool_definitions() -> Value {
                     "vault": { "type": "string" },
                     "wing": { "type": "string" },
                     "dry_run": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "palace_daemon",
+            "description": "Inspect or control the warm MemPalace background daemon (status, start, stop, jobs).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "start", "stop", "jobs"],
+                        "default": "status"
+                    }
                 }
             }
         }

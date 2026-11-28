@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::Utc;
 use rayon::prelude::*;
@@ -63,6 +65,15 @@ pub struct ScanReport {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct MemoryConstellationStatus {
+    pub honcho_api_up: bool,
+    pub honcho_mcp_up: bool,
+    pub ollama_embeddings_up: bool,
+    pub hermes_gateway_up: bool,
+    pub ayeorb_gateway_up: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
     pub ok: bool,
     pub vault_root: String,
@@ -74,6 +85,7 @@ pub struct DoctorReport {
     pub smart_tree: SmartTreeInfo,
     pub memnet: MemNetStatusSummary,
     pub mempalace: MemPalaceInfo,
+    pub constellation: MemoryConstellationStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -257,7 +269,24 @@ pub fn scan_vault(vault_root: &Path) -> Result<ScanReport> {
     })
 }
 
-/// Diagnoses vault health, lock/journal state, Smart Tree availability, and MemNet mesh state.
+fn probe_loopback_port(port: u16) -> bool {
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok()
+}
+
+/// Probes local memory & gateway constellation ports on `127.0.0.1` (`Honcho`, `Ollama`, `Hermes`, `AyeOrb`).
+#[must_use]
+pub fn probe_constellation() -> MemoryConstellationStatus {
+    MemoryConstellationStatus {
+        honcho_api_up: probe_loopback_port(8000),
+        honcho_mcp_up: probe_loopback_port(3000),
+        ollama_embeddings_up: probe_loopback_port(11434),
+        hermes_gateway_up: probe_loopback_port(9119),
+        ayeorb_gateway_up: probe_loopback_port(9120),
+    }
+}
+
+/// Diagnoses vault health, lock/journal state, Smart Tree availability, MemNet mesh state, and local memory constellation.
 pub fn doctor(selection: &VaultSelection) -> DoctorReport {
     let root = &selection.root;
     let meta = root.join(".vault-meta");
@@ -268,6 +297,7 @@ pub fn doctor(selection: &VaultSelection) -> DoctorReport {
     let smart_tree = probe_smart_tree();
     let memnet = probe_status();
     let mempalace = probe_mempalace();
+    let constellation = probe_constellation();
 
     DoctorReport {
         ok: selection.initialized && metadata_writable && incomplete_journals == 0,
@@ -280,6 +310,7 @@ pub fn doctor(selection: &VaultSelection) -> DoctorReport {
         smart_tree,
         memnet,
         mempalace,
+        constellation,
     }
 }
 

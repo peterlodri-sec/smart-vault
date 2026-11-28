@@ -12,9 +12,10 @@ use crate::error::{MemVaultError, Result};
 use crate::paths::assert_unaliased_directory;
 
 const FAST_TIMEOUT: Duration = Duration::from_secs(10);
-const HEAVY_TIMEOUT: Duration = Duration::from_secs(45);
+const HEAVY_TIMEOUT: Duration = Duration::from_secs(60);
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SUBPROCESS_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EMBEDDER_JSON_BYTES: u64 = 64 * 1024;
 
 /// Probe summary for locally installed `mempalace` binaries and palace store.
 #[derive(Debug, Clone, Serialize)]
@@ -25,12 +26,18 @@ pub struct MemPalaceInfo {
     pub light_mcp_binary_path: Option<String>,
     pub palace_dir: Option<String>,
     pub palace_exists: bool,
+    pub embedder_model: Option<String>,
+    pub sqlite_bytes: u64,
+    pub wal_bytes: u64,
+    pub identity_configured: bool,
+    pub daemon_state_present: bool,
 }
 
 /// Output payload returned by `mempalace` CLI operations.
 #[derive(Debug, Clone, Serialize)]
 pub struct PalaceOutput {
     pub command: String,
+    pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
     pub elapsed_ms: u128,
@@ -61,9 +68,18 @@ pub fn find_mempalace_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Resolves the default MemPalace directory (`~/.config/mempalace/palace` or `~/.mempalace/palace`).
+/// Resolves the default MemPalace directory (`MEMPALACE_PALACE_PATH`, `~/.config/mempalace/palace`, or `~/.mempalace/palace`).
 #[must_use]
 pub fn default_palace_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("MEMPALACE_PALACE_PATH") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() && !trimmed.chars().any(|c| c.is_ascii_control()) {
+            let p = PathBuf::from(trimmed);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
     let home = env::var("HOME").ok()?;
     let xdg = PathBuf::from(&home).join(".config/mempalace/palace");
     if xdg.exists() {
@@ -76,6 +92,32 @@ pub fn default_palace_dir() -> Option<PathBuf> {
     Some(xdg)
 }
 
+fn read_embedder_model(palace_dir: &Path) -> Option<String> {
+    let path = palace_dir.join("mempalace_embedder.json");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_EMBEDDER_JSON_BYTES {
+        return None;
+    }
+    let raw = fs::read_to_string(&path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("mempalace_drawers")
+        .and_then(|d| d.get("model_name"))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            val.get("mempalace_closets")
+                .and_then(|d| d.get("model_name"))
+                .and_then(serde_json::Value::as_str)
+        })
+        .map(str::to_string)
+}
+
+fn regular_file_len(path: &Path) -> u64 {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file() && !m.file_type().is_symlink())
+        .map_or(0, |m| m.len())
+}
+
 /// Performs a zero-overhead probe of `mempalace` binaries and palace store on disk.
 #[must_use]
 pub fn probe_mempalace() -> MemPalaceInfo {
@@ -83,7 +125,35 @@ pub fn probe_mempalace() -> MemPalaceInfo {
     let mcp_bin = find_mempalace_binary("mempalace-mcp");
     let light_bin = find_mempalace_binary("mempalace-light-mcp");
     let palace_dir = default_palace_dir();
-    let palace_exists = palace_dir.as_ref().is_some_and(|p| p.is_dir());
+    let palace_exists = palace_dir
+        .as_ref()
+        .and_then(|p| fs::symlink_metadata(p).ok())
+        .is_some_and(|m| m.is_dir() && !m.file_type().is_symlink());
+
+    let (embedder_model, sqlite_bytes, wal_bytes) = match palace_dir.as_deref() {
+        Some(dir) if palace_exists => {
+            let model = read_embedder_model(dir);
+            let sqlite = regular_file_len(&dir.join("chroma.sqlite3"));
+            let wal = regular_file_len(&dir.join("chroma.sqlite3-wal"))
+                .saturating_add(regular_file_len(&dir.join("knowledge_graph.sqlite3-wal")))
+                .saturating_add(regular_file_len(&dir.join("logstream.sqlite3-wal")));
+            (model, sqlite, wal)
+        }
+        _ => (None, 0, 0),
+    };
+
+    let (identity_configured, daemon_state_present) = match env::var("HOME").ok() {
+        Some(home) => {
+            let home_p = PathBuf::from(home);
+            let id_ok = regular_file_len(&home_p.join(".mempalace/identity.txt")) > 0
+                || regular_file_len(&home_p.join(".config/mempalace/identity.txt")) > 0;
+            let daemon_ok = fs::read_dir(home_p.join(".mempalace/daemon"))
+                .ok()
+                .is_some_and(|mut it| it.next().is_some());
+            (id_ok, daemon_ok)
+        }
+        None => (false, false),
+    };
 
     MemPalaceInfo {
         available: bin.is_some(),
@@ -92,6 +162,11 @@ pub fn probe_mempalace() -> MemPalaceInfo {
         light_mcp_binary_path: light_bin.map(|p| p.display().to_string()),
         palace_dir: palace_dir.map(|p| p.display().to_string()),
         palace_exists,
+        embedder_model,
+        sqlite_bytes,
+        wal_bytes,
+        identity_configured,
+        daemon_state_present,
     }
 }
 
@@ -132,6 +207,15 @@ fn run_mempalace_cmd(
     stdin_data: Option<&str>,
     timeout: Duration,
 ) -> Result<PalaceOutput> {
+    run_mempalace_cmd_allow_codes(args, stdin_data, timeout, &[0])
+}
+
+fn run_mempalace_cmd_allow_codes(
+    args: &[&str],
+    stdin_data: Option<&str>,
+    timeout: Duration,
+    allowed_exit_codes: &[i32],
+) -> Result<PalaceOutput> {
     let start = Instant::now();
     let bin = find_mempalace_binary("mempalace").ok_or_else(|| {
         MemVaultError::Validation(
@@ -140,6 +224,20 @@ fn run_mempalace_cmd(
     })?;
 
     let mut cmd = Command::new(bin);
+    let mut display_args: Vec<String> = Vec::with_capacity(args.len() + 2);
+    if let Some(palace) = default_palace_dir() {
+        if palace.is_dir() {
+            let p_str = palace.display().to_string();
+            cmd.env("MEMPALACE_PALACE_PATH", &p_str);
+            // Global `--palace` flag precedes subcommand unless running `hook` (which manages its own config)
+            if args.first().copied() != Some("hook") {
+                cmd.arg("--palace").arg(&p_str);
+                display_args.push("--palace".to_string());
+                display_args.push(p_str);
+            }
+        }
+    }
+    display_args.extend(args.iter().map(|s| (*s).to_string()));
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
@@ -187,8 +285,9 @@ fn run_mempalace_cmd(
     }
     let stdout = stdout_handle.join().unwrap_or_default();
     let stderr = stderr_handle.join().unwrap_or_default();
+    let exit_code = status.code().unwrap_or(-1);
 
-    if !status.success() {
+    if !allowed_exit_codes.contains(&exit_code) {
         return Err(MemVaultError::Validation(format!(
             "mempalace {} exited with {}: {}",
             args.join(" "),
@@ -198,19 +297,39 @@ fn run_mempalace_cmd(
     }
 
     Ok(PalaceOutput {
-        command: format!("mempalace {}", args.join(" ")),
+        command: format!("mempalace {}", display_args.join(" ")),
+        exit_code,
         stdout,
         stderr,
         elapsed_ms: start.elapsed().as_millis(),
     })
 }
 
-/// Checks MemPalace health (`repair-status` by default, or full `status` if `full == true`).
+/// Checks MemPalace health: fast metadata + daemon probe by default (avoiding 10+ GB SQLite table scans),
+/// or full ChromaDB wing/room `status` when `full == true`.
 pub fn status(full: bool) -> Result<PalaceOutput> {
     if full {
         run_mempalace_cmd(&["status"], None, HEAVY_TIMEOUT)
     } else {
-        run_mempalace_cmd(&["repair-status"], None, FAST_TIMEOUT)
+        let start = Instant::now();
+        let info = probe_mempalace();
+        let daemon_out = daemon("status")?;
+        let summary = format!(
+            "{}\npalace_exists={} embedder={} sqlite_bytes={} wal_bytes={} identity_configured={}\n",
+            daemon_out.stdout.trim_end(),
+            info.palace_exists,
+            info.embedder_model.as_deref().unwrap_or("unknown"),
+            info.sqlite_bytes,
+            info.wal_bytes,
+            info.identity_configured,
+        );
+        Ok(PalaceOutput {
+            command: daemon_out.command,
+            exit_code: daemon_out.exit_code,
+            stdout: summary,
+            stderr: daemon_out.stderr,
+            elapsed_ms: start.elapsed().as_millis(),
+        })
     }
 }
 
@@ -307,14 +426,16 @@ pub fn export_palace(out_dir: &Path) -> Result<PalaceOutput> {
     run_mempalace_cmd(&["export", "--", &out_str], None, HEAVY_TIMEOUT)
 }
 
-/// Controls the warm MemPalace background daemon (`status`, `start`, `stop`).
+/// Controls the warm MemPalace background daemon (`status`, `start`, `stop`, `jobs`).
 pub fn daemon(action: &str) -> Result<PalaceOutput> {
     if !matches!(action, "status" | "start" | "stop" | "jobs") {
         return Err(MemVaultError::Validation(format!(
             "unsupported daemon action '{action}' (expected status|start|stop|jobs)"
         )));
     }
-    run_mempalace_cmd(&["daemon", action], None, FAST_TIMEOUT)
+    // `mempalace daemon status` returns exit code 1 when the daemon is stopped; treat that as valid status output.
+    let allowed: &[i32] = if action == "status" { &[0, 1] } else { &[0] };
+    run_mempalace_cmd_allow_codes(&["daemon", action], None, FAST_TIMEOUT, allowed)
 }
 
 /// Forwards a lifecycle hook event to `mempalace hook run --hook <name> --harness <harness>`.

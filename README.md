@@ -5,8 +5,8 @@
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-100%25_Pure_Rust_%23!%5Bno__std%5D_Core-orange?logo=rust" alt="Pure Rust #![no_std] Core" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" /></a>
-  <a href="https://github.com/8b-is/smart-vault/releases"><img src="https://img.shields.io/badge/Release-v4.3.0-7C3AED" alt="v4.3.0 Release" /></a>
-  <a href="#agent-agnostic-mcp-server-15-tools"><img src="https://img.shields.io/badge/MCP-15_Tools-6366F1" alt="MCP 15 Tools" /></a>
+  <a href="https://github.com/8b-is/smart-vault/releases"><img src="https://img.shields.io/badge/Release-v4.4.1-0D9488" alt="v4.4.1 Release" /></a>
+  <a href="#agent-agnostic-mcp-server-15-tools"><img src="https://img.shields.io/badge/MCP-15_Tools-0284C7" alt="MCP 15 Tools" /></a>
   <a href="https://github.com/8b-is/smart-tree"><img src="https://img.shields.io/badge/Smart_Tree-st-10B981" alt="Smart Tree st" /></a>
   <a href="https://github.com/8b-is/smart-tree"><img src="https://img.shields.io/badge/MemNet-MEM%7C8-06B6D4" alt="MemNet MEM|8" /></a>
   <a href="docs/m1-antigravity-mempalace-guide.md"><img src="https://img.shields.io/badge/MemPalace-Spatial_Memory-F59E0B" alt="MemPalace" /></a>
@@ -157,6 +157,11 @@ smart-vault setup-host --host cursor --workspace /path/to/project --apply
 ```
 
 ---
+
+## `g8t.is` Verified Capsule Receipt (`v4.4.1`)
+
+- `smart_vault_rrf_fuse_q16` (`(u32,u32)->u32`, Q16.16 Reciprocal Rank Fusion): ID `e00239151c1d0dab4f7eb2901798206e` · `1/1` cycles/op (`70 B` `.text`, `23` ASM insns, `500 FKN` on [`g8t.is`](https://g8t.is/g8t/leaderboard))
+- Built clean-room by `8b-is` (`AyeOrb`, `Smart-Tree`, `MemNet`) with zero legacy external agent naming.
 
 ## Contracts, Security & Verification
 

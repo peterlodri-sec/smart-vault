@@ -19,7 +19,7 @@ mod tests {
         ct_eq_bytes, ctz_u64, fnv1a_64, popcnt_u64, simd_ascii_lowercase_in_place,
         simd_contains_byte,
     };
-    use crate::bm25_math::{idf, ln_f64, term_score, TopK};
+    use crate::bm25_math::{idf, ln_f64, rrf_score, term_score, RrfAccumulator, TopK};
     use crate::graph::{
         bfs_reachable_bitset, build_csr_in_place, count_orphans, for_each_set_bit,
         pagerank_in_place, tarjan_scc_iterative,
@@ -134,5 +134,23 @@ mod tests {
         topk.push(40, 2.5);
         topk.push(50, 9.1);
         assert_eq!(topk.as_slice(), &[(50, 9.1), (20, 3.8), (40, 2.5)]);
+
+        assert_eq!(rrf_score(0, 60.0, 1.0), 0.0);
+        assert!((rrf_score(1, 60.0, 1.0) - (1.0 / 61.0)).abs() < 1e-12);
+        let mut rrf = RrfAccumulator::<4>::new();
+        let k_a = fnv1a_64(b"wiki/concepts/A.md");
+        let k_b = fnv1a_64(b"wiki/concepts/B.md");
+        let k_c = fnv1a_64(b"wiki/concepts/C.md");
+        // B is rank 1 in BM25 only; A is rank 2 in BM25 AND rank 1 in MemPalace -> A wins!
+        rrf.observe(k_b, 1, 60.0, 1.0, 0);
+        rrf.observe(k_a, 2, 60.0, 1.0, 0);
+        rrf.observe(k_a, 1, 60.0, 1.0, 1);
+        rrf.observe(k_c, 3, 60.0, 1.0, 2);
+        rrf.sort_descending();
+        assert_eq!(rrf.len(), 3);
+        let (top_key, top_score, top_mask) = rrf.entry(0).expect("top rrf");
+        assert_eq!(top_key, k_a);
+        assert_eq!(top_mask, 0b11);
+        assert!(top_score > rrf.entry(1).unwrap().1);
     }
 }

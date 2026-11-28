@@ -54,8 +54,18 @@ pub struct GlobalSetupReport {
     pub actions: Vec<GlobalActionItem>,
 }
 
-pub const SUPPORTED_HOSTS: &[&str] =
-    &["claude", "codex", "opencode", "gemini", "antigravity", "cursor", "windsurf", "zcode"];
+pub const SUPPORTED_HOSTS: &[&str] = &[
+    "claude",
+    "codex",
+    "opencode",
+    "gemini",
+    "antigravity",
+    "ayeorb",
+    "hermes",
+    "cursor",
+    "windsurf",
+    "zcode",
+];
 
 fn resolve_home(home_override: Option<&Path>) -> Result<PathBuf> {
     let home = match home_override {
@@ -134,6 +144,23 @@ pub fn setup_hosts(
     let mut actions = Vec::new();
 
     for host in expanded {
+        match host.as_str() {
+            "ayeorb" => {
+                let target_dir = home.join(".ayeorb/skills");
+                let per_skill = link_individual_skills(&skills_src, &target_dir, &host, apply)?;
+                actions.extend(per_skill);
+                continue;
+            }
+            "hermes" => {
+                let target_dir = home.join(".hermes/skills/8b-is-sovereign");
+                ensure_hermes_category_description(&target_dir, apply)?;
+                let per_skill = link_individual_skills(&skills_src, &target_dir, &host, apply)?;
+                actions.extend(per_skill);
+                continue;
+            }
+            _ => {}
+        }
+
         let link_dir = match host.as_str() {
             "claude" => home.join(".claude/skills/smart-vault"),
             "codex" => home.join(".codex/skills/smart-vault"),
@@ -211,6 +238,55 @@ fn link_skills_dir(skills_src: &Path, link_dir: &Path, apply: bool) -> Result<St
     #[cfg(unix)]
     symlink(skills_src, link_dir)?;
     Ok("linked".to_string())
+}
+
+fn collect_skill_subdirs(skills_src: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(skills_src)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() && path.join("SKILL.md").is_file() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            entries.push((name, path));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+fn link_individual_skills(
+    skills_src: &Path,
+    dest_parent: &Path,
+    host: &str,
+    apply: bool,
+) -> Result<Vec<HostSetupAction>> {
+    let skills = collect_skill_subdirs(skills_src)?;
+    let mut out = Vec::with_capacity(skills.len());
+    for (name, target) in skills {
+        let link_path = dest_parent.join(&name);
+        let status = link_skills_dir(&target, &link_path, apply)?;
+        out.push(HostSetupAction {
+            host: host.to_string(),
+            link_path: link_path.display().to_string(),
+            target_path: target.display().to_string(),
+            applied: apply,
+            status,
+        });
+    }
+    Ok(out)
+}
+
+fn ensure_hermes_category_description(category_dir: &Path, apply: bool) -> Result<()> {
+    if !apply {
+        return Ok(());
+    }
+    fs::create_dir_all(category_dir)?;
+    let desc_path = category_dir.join("DESCRIPTION.md");
+    if desc_path.symlink_metadata().is_err() {
+        let body = b"# 8b-is Sovereign Skills\n\nLocal-first Rust Obsidian vault (`smart-vault`), Smart Tree, MemNet, and MemPalace workflows.\n";
+        atomic_write_bytes_with_mode(&desc_path, body, Some(0o644))?;
+    }
+    Ok(())
 }
 
 /// Automated global installer for macOS M1 + Antigravity IDE/CLI + MemPalace + MemVault.
@@ -311,6 +387,47 @@ pub fn setup_global_m1(
         applied: apply,
         backup: None,
     });
+
+    // 5. Wire 8b-is AyeOrb (`~/.ayeorb/ayeorb.json` `mcp.servers` + flat `~/.ayeorb/skills/*`) if installed
+    let ayeorb_dir = home.join(".ayeorb");
+    if ayeorb_dir.is_dir() {
+        let ao_cfg = ayeorb_dir.join("ayeorb.json");
+        if ao_cfg.is_file() {
+            let ao_backup =
+                merge_ayeorb_mcp_config(&ao_cfg, &dest_bin, mempalace_mcp_bin.as_deref(), apply)?;
+            actions.push(GlobalActionItem {
+                step: "merge_ayeorb_mcp_config".to_string(),
+                target: ao_cfg.display().to_string(),
+                status: if apply { "merged".to_string() } else { "would-merge".to_string() },
+                applied: apply,
+                backup: ao_backup,
+            });
+        }
+        let ao_skills_dir = ayeorb_dir.join("skills");
+        let ao_linked = link_individual_skills(&skills_src, &ao_skills_dir, "ayeorb", apply)?;
+        actions.push(GlobalActionItem {
+            step: "link_ayeorb_skills".to_string(),
+            target: ao_skills_dir.display().to_string(),
+            status: format!("{}:{}", if apply { "linked" } else { "would-link" }, ao_linked.len()),
+            applied: apply,
+            backup: None,
+        });
+    }
+
+    // 6. Wire Hermes Agent (`~/.hermes/skills/8b-is-sovereign/*`) if installed
+    let hermes_dir = home.join(".hermes");
+    if hermes_dir.is_dir() {
+        let hermes_cat = hermes_dir.join("skills/8b-is-sovereign");
+        ensure_hermes_category_description(&hermes_cat, apply)?;
+        let h_linked = link_individual_skills(&skills_src, &hermes_cat, "hermes", apply)?;
+        actions.push(GlobalActionItem {
+            step: "link_hermes_skills".to_string(),
+            target: hermes_cat.display().to_string(),
+            status: format!("{}:{}", if apply { "linked" } else { "would-link" }, h_linked.len()),
+            applied: apply,
+            backup: None,
+        });
+    }
 
     Ok(GlobalSetupReport {
         dry_run: !apply,
@@ -479,6 +596,52 @@ fn merge_gemini_hooks(path: &Path, memvault_bin: &Path, apply: bool) -> Result<O
                 ]
             }));
         }
+    }
+
+    if !apply {
+        return Ok(None);
+    }
+    let backup = backup_if_exists(path)?;
+    let formatted = format!("{}\n", serde_json::to_string_pretty(&Value::Object(root))?);
+    atomic_write_bytes_with_mode(path, formatted.as_bytes(), Some(RESTRICTED_CONFIG_MODE))?;
+    Ok(backup)
+}
+
+fn merge_ayeorb_mcp_config(
+    path: &Path,
+    smart_vault_bin: &Path,
+    mempalace_mcp_bin: Option<&str>,
+    apply: bool,
+) -> Result<Option<String>> {
+    let mut root = read_json_object(path)?;
+    let mcp = root.entry("mcp".to_string()).or_insert_with(|| Value::Object(Map::new()));
+    let mcp_map = mcp.as_object_mut().ok_or_else(|| {
+        MemVaultError::InvalidManifest("ayeorb.json mcp must be a JSON object".to_string())
+    })?;
+    let servers = mcp_map.entry("servers".to_string()).or_insert_with(|| Value::Object(Map::new()));
+    let servers_map = servers.as_object_mut().ok_or_else(|| {
+        MemVaultError::InvalidManifest(
+            "ayeorb.json mcp.servers must be a JSON object".to_string(),
+        )
+    })?;
+
+    servers_map.remove("memvault");
+    servers_map.insert(
+        "smart-vault".to_string(),
+        json!({
+            "command": smart_vault_bin.display().to_string(),
+            "args": ["mcp"]
+        }),
+    );
+
+    if let Some(mp_bin) = mempalace_mcp_bin {
+        servers_map.insert(
+            "mempalace".to_string(),
+            json!({
+                "command": mp_bin,
+                "args": []
+            }),
+        );
     }
 
     if !apply {
